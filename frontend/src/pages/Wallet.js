@@ -4,8 +4,10 @@ import { useAuth } from '../context/AuthContext';
 import api from '../utils/api';
 import { Button } from '../components/ui/button';
 import { Card, CardContent, CardHeader } from '../components/ui/card';
+import { Input } from '../components/ui/input';
+import { Label } from '../components/ui/label';
 import { toast } from 'sonner';
-import { Wallet as WalletIcon, Check, CreditCard } from 'lucide-react';
+import { Wallet as WalletIcon, Check, CreditCard, Gift } from 'lucide-react';
 
 const PACKAGES = [
   { amount: 2000, label: '2 000 Ft' },
@@ -19,6 +21,8 @@ export const Wallet = () => {
   const [balance, setBalance] = useState(0);
   const [paymentRef, setPaymentRef] = useState('');
   const [transactions, setTransactions] = useState([]);
+  const [couponCode, setCouponCode] = useState('');
+  const [redeemingCoupon, setRedeemingCoupon] = useState(false);
 
   useEffect(() => {
     fetchWalletData();
@@ -55,6 +59,26 @@ export const Wallet = () => {
       fetchTransactions();
     } catch (error) {
       toast.error('Hiba történt');
+    }
+  };
+
+  const handleRedeemCoupon = async () => {
+    if (!couponCode.trim()) {
+      toast.error('Add meg a kuponkódot!');
+      return;
+    }
+    
+    setRedeemingCoupon(true);
+    try {
+      const res = await api.post('/wallet/redeem-coupon', { code: couponCode });
+      toast.success(res.data.message);
+      setCouponCode('');
+      fetchWalletData();
+      fetchTransactions();
+    } catch (error) {
+      toast.error(error.response?.data?.detail || 'Érvénytelen kuponkód');
+    } finally {
+      setRedeemingCoupon(false);
     }
   };
 
@@ -149,6 +173,33 @@ export const Wallet = () => {
           </CardContent>
         </Card>
 
+        {/* Kupon beváltás */}
+        <Card className="bg-zinc-900/50 border-white/5">
+          <CardHeader>
+            <h2 className="font-chakra text-2xl font-bold uppercase text-white flex items-center gap-2">
+              <Gift className="w-6 h-6 text-primary" />
+              Kupon Beváltása
+            </h2>
+          </CardHeader>
+          <CardContent>
+            <div className="flex gap-3">
+              <Input
+                value={couponCode}
+                onChange={(e) => setCouponCode(e.target.value.toUpperCase())}
+                placeholder="Add meg a kuponkódot"
+                className="bg-zinc-800 border-zinc-700 flex-1"
+              />
+              <Button
+                onClick={handleRedeemCoupon}
+                disabled={redeemingCoupon}
+                className="bg-primary hover:bg-orange-600"
+              >
+                {redeemingCoupon ? 'Beváltás...' : 'Beváltás'}
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+
         <Card className="bg-zinc-900/50 border-white/5">
           <CardHeader>
             <h2 className="font-chakra text-2xl font-bold uppercase text-white">
@@ -159,7 +210,7 @@ export const Wallet = () => {
             <ul className="space-y-3 text-zinc-300">
               <li className="flex items-start gap-3">
                 <span className="text-primary font-bold">•</span>
-                <span>Kiemelt események létrehozása (2000 Ft/hét)</span>
+                <span>Kiemelt események létrehozása (1000 Ft/hét)</span>
               </li>
               <li className="flex items-start gap-3">
                 <span className="text-primary font-bold">•</span>
@@ -191,9 +242,13 @@ export const Wallet = () => {
                     data-testid="transaction-item"
                   >
                     <div>
-                      <p className="text-white font-semibold">{tx.amount} Ft</p>
+                      <p className={`font-semibold ${tx.amount > 0 ? 'text-green-400' : 'text-red-400'}`}>
+                        {tx.amount > 0 ? '+' : ''}{tx.amount} Ft
+                      </p>
                       <p className="text-xs text-zinc-500 uppercase tracking-wider mt-1">
-                        {tx.payment_method}
+                        {tx.payment_method === 'manual_add' ? 'Manuális hozzáadás' : 
+                         tx.payment_method === 'manual_subtract' ? 'Manuális levonás' : 
+                         tx.payment_method}
                       </p>
                     </div>
                     <div className="text-right">

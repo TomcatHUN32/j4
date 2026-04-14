@@ -20,6 +20,7 @@ import { toast } from "sonner";
 import {
   Calendar,
   MapPin,
+  DollarSign,
   Banknote,
   Plus,
   Check,
@@ -177,10 +178,14 @@ const getEffectiveEndDate = (event) => {
   };
 
   const getGoogleMapsUrl = (city, address) => {
-    const query = address ? `${address}, ${city}` : city;
-    return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
-  };
+    const cleanAddress = address?.trim();
 
+    const query = cleanAddress
+      ? `${cleanAddress}, ${city}`
+      : city;
+
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
+};
   const renderDescription = (text) => {
     if (!text) return null;
     
@@ -266,8 +271,8 @@ const getEffectiveEndDate = (event) => {
       return;
     }
 
-    if (file.size > 5 * 1024 * 1024) {
-      toast.error("A kép maximum 5 MB lehet");
+    if (file.size > 80 * 1024 * 1024) {
+      toast.error("A kép maximum 80 MB lehet");
       return;
     }
 
@@ -326,7 +331,7 @@ const getEffectiveEndDate = (event) => {
   };
 
   const handleHighlight = async (eventId) => {
-    if (!window.confirm("A kiemelés 2000 Ft-ba kerül. Folytatod?")) return;
+    if (!window.confirm("A kiemelés 1000 Ft-ba kerül. Folytatod?")) return;
 
     try {
       await api.post(`/events/${eventId}/highlight`);
@@ -916,7 +921,7 @@ const highlightedEvents = useMemo(() => {
                         className="flex items-center gap-2 hover:text-primary transition-colors"
                       >
                         <MapPin size={16} />
-                        {event.address ? `${event.city}, ${event.address}` : event.city}
+                        {event.address ? `${event.address}, ${event.city}` : event.city}
                         <Navigation size={12} className="text-primary" />
                       </a>
 
@@ -1036,7 +1041,7 @@ const highlightedEvents = useMemo(() => {
                         className="w-full mt-3 bg-orange-500 hover:bg-orange-600"
                       >
                         <Zap className="w-4 h-4 mr-2" />
-                        Kiemelés (2000 Ft)
+                        Kiemelés (1000 Ft)
                       </Button>
                     )}
 

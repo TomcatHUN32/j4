@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from "react";
+import { createPortal } from "react-dom";
 import { Header } from "../components/Header";
 import { FriendsSidebar } from "../components/FriendsSidebar";
 import { useAuth } from "../context/AuthContext";
@@ -46,6 +47,9 @@ export const Feed = () => {
   const [imageBase64, setImageBase64] = useState("");
   const [videoBase64, setVideoBase64] = useState("");
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+  const emojiButtonRef = useRef(null);
+  const emojiPickerRef = useRef(null);
+  const [emojiPos, setEmojiPos] = useState({ top: 0, left: 0 });
   
   // Image cropping
   const [showCropModal, setShowCropModal] = useState(false);
@@ -85,6 +89,34 @@ export const Feed = () => {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [openPost]);
+
+  // Close emoji picker on outside click
+  useEffect(() => {
+    if (!showEmojiPicker) return;
+    
+    const handleClickOutside = (e) => {
+      if (
+        emojiPickerRef.current && !emojiPickerRef.current.contains(e.target) &&
+        emojiButtonRef.current && !emojiButtonRef.current.contains(e.target)
+      ) {
+        setShowEmojiPicker(false);
+      }
+    };
+
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, [showEmojiPicker]);
+
+  const toggleEmojiPicker = () => {
+    if (!showEmojiPicker && emojiButtonRef.current) {
+      const rect = emojiButtonRef.current.getBoundingClientRect();
+      setEmojiPos({
+        top: rect.bottom + 8,
+        left: Math.max(8, rect.right - 280),
+      });
+    }
+    setShowEmojiPicker((prev) => !prev);
+  };
 
   const fetchPosts = async () => {
     try {
@@ -147,28 +179,33 @@ export const Feed = () => {
   };
 
   const handleImageUpload = (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const file = e.target.files?.[0];
+  if (!file) return;
 
-    if (file.size > 10 * 1024 * 1024) {
-      toast.error("A kép maximum 10MB lehet");
-      return;
-    }
+  if (file.size > 80 * 1024 * 1024) {
+    toast.error("A kép maximum 80MB lehet");
+    return;
+  }
 
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      setCropSrc(reader.result);
-      setShowCropModal(true);
-    };
-    reader.readAsDataURL(file);
+  const reader = new FileReader();
+
+  reader.onloadend = () => {
+    // Eredeti kép preview
+    setImageBase64(reader.result);
+
+    // videó törlése ha volt
+    setVideoBase64("");
   };
+
+  reader.readAsDataURL(file);
+};
   
   const handleVideoUpload = (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (file.size > 50 * 1024 * 1024) {
-      toast.error("A videó maximum 50MB lehet");
+    if (file.size > 80 * 1024 * 1024) {
+      toast.error("A videó maximum 80MB lehet");
       return;
     }
 
@@ -186,34 +223,43 @@ export const Feed = () => {
   };
 
   const getCroppedImg = useCallback(() => {
-    if (!imgRef.current || !completedCrop) return;
+  if (!imgRef.current || !completedCrop) return;
 
-    const canvas = document.createElement("canvas");
-    const scaleX = imgRef.current.naturalWidth / imgRef.current.width;
-    const scaleY = imgRef.current.naturalHeight / imgRef.current.height;
-    
-    canvas.width = completedCrop.width;
-    canvas.height = completedCrop.height;
-    
-    const ctx = canvas.getContext("2d");
-    ctx.drawImage(
-      imgRef.current,
-      completedCrop.x * scaleX,
-      completedCrop.y * scaleY,
-      completedCrop.width * scaleX,
-      completedCrop.height * scaleY,
-      0,
-      0,
-      completedCrop.width,
-      completedCrop.height
-    );
+  const image = imgRef.current;
 
-    const base64 = canvas.toDataURL("image/jpeg", 0.9);
-    setImageBase64(base64);
-    setVideoBase64("");
-    setShowCropModal(false);
-    setCropSrc(null);
-  }, [completedCrop]);
+  const scaleX = image.naturalWidth / image.width;
+  const scaleY = image.naturalHeight / image.height;
+
+  const canvas = document.createElement("canvas");
+
+  // FONTOS: eredeti felbontás használata
+  canvas.width = completedCrop.width * scaleX;
+  canvas.height = completedCrop.height * scaleY;
+
+  const ctx = canvas.getContext("2d");
+
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+
+  ctx.drawImage(
+    image,
+    completedCrop.x * scaleX,
+    completedCrop.y * scaleY,
+    completedCrop.width * scaleX,
+    completedCrop.height * scaleY,
+    0,
+    0,
+    completedCrop.width * scaleX,
+    completedCrop.height * scaleY
+  );
+
+  const base64 = canvas.toDataURL("image/jpeg", 0.95);
+
+  setImageBase64(base64);
+  setVideoBase64("");
+  setShowCropModal(false);
+  setCropSrc(null);
+}, [completedCrop]);
 
   const loadComments = async (postId) => {
     try {
@@ -329,8 +375,8 @@ export const Feed = () => {
   const handleCommentImageUpload = (postId, file) => {
     if (!file) return;
     
-    if (file.size > 5 * 1024 * 1024) {
-      toast.error("A kép maximum 5MB lehet");
+    if (file.size > 80 * 1024 * 1024) {
+      toast.error("A kép maximum 80MB lehet");
       return;
     }
     
@@ -394,26 +440,41 @@ export const Feed = () => {
                     />
                     <button
                       type="button"
-                      onClick={() => setShowEmojiPicker(!showEmojiPicker)}
+                      ref={emojiButtonRef}
+                      onClick={toggleEmojiPicker}
                       className="absolute right-3 top-3 text-zinc-500 hover:text-white transition"
+                      data-testid="emoji-picker-toggle"
                     >
                       <Smile className="h-5 w-5" />
                     </button>
                     
-                    {showEmojiPicker && (
-                      <div className="absolute right-0 top-12 z-50 rounded-xl overflow-hidden shadow-2xl border border-zinc-700">
+                    {showEmojiPicker && createPortal(
+                      <div
+                        ref={emojiPickerRef}
+                        data-testid="emoji-picker-popup"
+                        className="rounded-xl overflow-hidden shadow-2xl border border-zinc-700"
+                        style={{
+                          position: 'fixed',
+                          top: emojiPos.top,
+                          left: emojiPos.left,
+                          zIndex: 9999,
+                        }}
+                      >
                         <EmojiPicker
                           onEmojiClick={onEmojiClick}
                           theme="dark"
-                          width={320}
-                          height={400}
+                          width={280}
+                          height={350}
                           emojiStyle="native"
                           searchPlaceholder="Keresés..."
                           skinTonesDisabled
                           previewConfig={{ showPreview: false }}
                           lazyLoadEmojis={true}
+                          emojiSize={24}
+                          suggestedEmojisMode="none"
                         />
-                      </div>
+                      </div>,
+                      document.body
                     )}
                   </div>
 
@@ -430,6 +491,18 @@ export const Feed = () => {
                         className="absolute top-2 right-2 bg-red-500 rounded-full p-1 hover:bg-red-600"
                       >
                         <X className="h-4 w-4 text-white" />
+                      </button>
+                          {/* Vágás gomb */}
+                      <button
+                        type="button"
+                        onClick={() => {
+                        setCropSrc(imageBase64);
+                        setShowCropModal(true);
+                        }}
+                        className="absolute bottom-2 right-2 bg-primary rounded-full p-2 hover:bg-orange-600 flex items-center gap-1"
+                        >
+                        <Crop className="h-4 w-4 text-white" />
+                        Vágás
                       </button>
                     </div>
                   )}

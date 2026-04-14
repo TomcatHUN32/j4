@@ -28,7 +28,7 @@ export const PrivacyPolicy = () => {
           <section>
             <h2 className="text-xl font-bold text-white mt-8 mb-4">1. Adatkezelő adatai</h2>
             <p>
-              <strong>Adatkezelő neve:</strong> TuningTalálkozó<br />
+              <strong>Adatkezelő neve:</strong> Tuning Találkozók<br />
               <strong>E-mail:</strong> info@tuningtalalkozok.hu<br />
               <strong>Weboldal:</strong> https://tuningtalalkozok.hu
             </p>

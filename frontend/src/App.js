@@ -16,6 +16,9 @@ import { Messages } from './pages/Messages';
 import { Settings } from './pages/Settings';
 import { TermsOfService } from './pages/TermsOfService';
 import { PrivacyPolicy } from './pages/PrivacyPolicy';
+import { Marketplace } from './pages/Marketplace';
+import { Clubs } from './pages/Clubs';
+import { ClubDetail } from './pages/ClubDetail';
 import Footer from "./components/Footer";
 
 import './App.css';
@@ -77,6 +80,9 @@ function App() {
         <Route path="/profile/:userId" element={<PrivateRoute><Profile /></PrivateRoute>} />
         <Route path="/events" element={<PrivateRoute><Events /></PrivateRoute>} />
         <Route path="/wallet" element={<PrivateRoute><Wallet /></PrivateRoute>} />
+        <Route path="/marketplace" element={<PrivateRoute><Marketplace /></PrivateRoute>} />
+        <Route path="/clubs" element={<PrivateRoute><Clubs /></PrivateRoute>} />
+        <Route path="/clubs/:clubId" element={<PrivateRoute><ClubDetail /></PrivateRoute>} />
         <Route path="/settings" element={<PrivateRoute><Settings /></PrivateRoute>} />
 
         {/* CHAT PAGE */}

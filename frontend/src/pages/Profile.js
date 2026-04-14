@@ -27,7 +27,8 @@ import {
   Italic,
   Underline,
   Save,
-  Settings
+  Settings,
+  UserMinus
 } from "lucide-react";
 
 import { toast } from "sonner";
@@ -215,6 +216,19 @@ export const Profile = () => {
       await api.post(`/friends/request?to_user_id=${userId}`);
       setFriendshipStatus("pending");
       toast.success("Ismerős kérés elküldve");
+    } catch (e) {
+      console.error(e);
+      toast.error(e.response?.data?.detail || "Hiba történt");
+    }
+  };
+
+  const handleRemoveFriend = async () => {
+    if (!window.confirm("Biztosan törlöd ezt az ismerőst?")) return;
+    try {
+      await api.delete(`/friends/${userId}`);
+      setFriendshipStatus("none");
+      toast.success("Ismerős törölve");
+      fetchFriends();
     } catch (e) {
       console.error(e);
       toast.error(e.response?.data?.detail || "Hiba történt");
@@ -464,9 +478,19 @@ export const Profile = () => {
                   {!isOwnProfile && (
                     <div className="shrink-0">
                       {friendshipStatus === "accepted" && (
-                        <div className="flex items-center gap-2 rounded-lg border border-green-500/30 bg-green-500/10 px-4 py-2 text-green-400">
-                          <UserCheck className="h-5 w-5" />
-                          Ismerős
+                        <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-2 rounded-lg border border-green-500/30 bg-green-500/10 px-4 py-2 text-green-400">
+                            <UserCheck className="h-5 w-5" />
+                            Ismerős
+                          </div>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={handleRemoveFriend}
+                            className="text-red-400 hover:text-red-300 hover:bg-red-500/10"
+                          >
+                            <UserMinus className="h-5 w-5" />
+                          </Button>
                         </div>
                       )}
 

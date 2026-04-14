@@ -42,7 +42,7 @@ export default function Footer(){
           </div>
 
           <span className="text-[11px] text-zinc-500">
-            © 2026 TuningTalálkozó - Minden jog fenntartva
+            © 2026 TuningTalálkozók - Minden jog fenntartva
           </span>
 
           <div className="flex items-center gap-4">

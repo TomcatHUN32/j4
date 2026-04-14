@@ -28,7 +28,7 @@ export const TermsOfService = () => {
           <section>
             <h2 className="text-xl font-bold text-white mt-8 mb-4">1. Szolgáltató adatai</h2>
             <p>
-              <strong>Szolgáltató neve:</strong> TuningTalálkozó<br />
+              <strong>Szolgáltató neve:</strong> Tuning Találkozók<br />
               <strong>Székhely:</strong> Magyarország<br />
               <strong>E-mail:</strong> info@tuningtalalkozok.hu<br />
               <strong>Weboldal:</strong> https://tuningtalalkozok.hu
@@ -38,7 +38,7 @@ export const TermsOfService = () => {
           <section>
             <h2 className="text-xl font-bold text-white mt-8 mb-4">2. A szolgáltatás leírása</h2>
             <p>
-              A TuningTalálkozó egy közösségi platform, amely lehetővé teszi a felhasználók számára, hogy:
+              A Tuning Találkozók egy közösségi platform, amely lehetővé teszi a felhasználók számára, hogy:
             </p>
             <ul className="list-disc pl-6 space-y-2">
               <li>Regisztráljanak és profilt hozzanak létre</li>
@@ -68,7 +68,6 @@ export const TermsOfService = () => {
             <ul className="list-disc pl-6 space-y-2">
               <li>A fizetés a PayPal felületén történik biztonságos módon</li>
               <li>A feltöltött egyenleg nem visszaváltható készpénzre</li>
-              <li>A szolgáltató számlát állít ki a befizetésekről</li>
             </ul>
           </section>
 

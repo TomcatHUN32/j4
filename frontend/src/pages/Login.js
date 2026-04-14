@@ -61,7 +61,7 @@ export const Login = () => {
             />
             <div>
               <h2 className="font-chakra text-2xl font-bold uppercase tracking-tight text-white">
-                Tuning<span className="text-primary">Találkozó</span>
+                Tuning<span className="text-primary">Találkozók</span>
               </h2>
             </div>
           </div>
@@ -72,6 +72,9 @@ export const Login = () => {
             </h1>
             <p className="text-base text-zinc-400">
               Üdv újra! Jelentkezz be a fiókodba.
+            </p>
+            <p className="text-base text-zinc-400" style={{ color: '#FF856E' }}>
+              Ha nem tudsz újra bejelentkezni, kérlek aktiváld a fiokod. (Email-ben kaptad)
             </p>
           </div>
 

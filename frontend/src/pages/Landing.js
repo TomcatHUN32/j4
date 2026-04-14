@@ -77,7 +77,7 @@ export const Landing = () => {
           <h1 className="font-chakra text-5xl md:text-7xl font-bold tracking-tighter uppercase mb-6">
             <span className="text-white">TUNING</span>
             <br />
-            <span className="text-primary">TALÁLKOZÓ</span>
+            <span className="text-primary">TALÁLKOZÓK</span>
           </h1>
           
           <p className="text-lg md:text-xl text-zinc-400 max-w-2xl mb-12 leading-relaxed">

@@ -50,7 +50,7 @@ export const Register = () => {
             />
             <div>
               <h2 className="font-chakra text-2xl font-bold uppercase tracking-tight text-white">
-                Tuning<span className="text-primary">Találkozó</span>
+                Tuning<span className="text-primary">Találkozók</span>
               </h2>
             </div>
           </div>

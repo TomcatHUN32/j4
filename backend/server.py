@@ -551,7 +551,39 @@ async def login(user_data: UserLogin):
         raise HTTPException(status_code=401, detail="Hibás email vagy jelszó")
 
     if not user.get("email_verified", False):
-        raise HTTPException(status_code=403, detail="Email cím nincs megerősítve. Kérjük ellenőrizd az email fiókodat!")
+        # Új megerősítő email küldése automatikusan
+        verification_token = secrets.token_urlsafe(32)
+        await db.users.update_one(
+            {"user_id": user["user_id"]},
+            {"$set": {"verification_token": verification_token}}
+        )
+
+        verification_link = f"{FRONTEND_URL}/?verify_email={verification_token}"
+        email_html = f"""
+        <html>
+        <body style="font-family: Arial, sans-serif; padding: 20px; background-color: #18181b; color: #ffffff;">
+            <div style="max-width: 600px; margin: 0 auto; background-color: #27272a; padding: 30px; border-radius: 10px;">
+                <h2 style="color: #f97316; margin-bottom: 20px;">Email megerősítés</h2>
+                <p style="color: #a1a1aa; margin-bottom: 20px;">Küldtünk egy új megerősítő linket. Kattints az alábbi gombra:</p>
+                <a href="{verification_link}" style="display: inline-block; padding: 12px 24px; background: #f97316; color: white; text-decoration: none; border-radius: 5px; font-weight: bold;">Email megerősítése</a>
+                <p style="color: #71717a; margin-top: 30px; font-size: 14px;">Ha nem te regisztráltál, kérjük figyelmen kívül hagyni ezt az emailt.</p>
+                <p style="color: #a1a1aa; margin-top: 20px;">Üdvözlettel,<br>TuningTalálkozó csapata</p>
+            </div>
+        </body>
+        </html>
+        """
+
+        try:
+            await asyncio.to_thread(resend.Emails.send, {
+                "from": SENDER_EMAIL,
+                "to": [user_data.email],
+                "subject": "Email megerősítés - TuningTalálkozó",
+                "html": email_html
+            })
+        except Exception as e:
+            logger.error(f"Email küldési hiba: {e}")
+
+        raise HTTPException(status_code=403, detail="Email cím nincs megerősítve. Új megerősítő emailt küldtünk!")
 
     token = create_access_token({"sub": user["user_id"]})
     user.pop("password_hash", None)
@@ -1155,12 +1187,12 @@ async def highlight_event(event_id: str, current_user: User = Depends(get_curren
     if event["highlighted"] or event["highlighted_pending"]:
         raise HTTPException(status_code=400, detail="Esemény már kiemelt vagy kiemelés alatt áll")
 
-    if current_user.wallet_balance < 2000:
-        raise HTTPException(status_code=400, detail="Nincs elegendő egyenleg (2000 Ft szükséges)")
+    if current_user.wallet_balance < 1000:
+        raise HTTPException(status_code=400, detail="Nincs elegendő egyenleg (1000 Ft szükséges)")
 
     await db.users.update_one(
         {"user_id": current_user.user_id},
-        {"$inc": {"wallet_balance": -2000}}
+        {"$inc": {"wallet_balance": -1000}}
     )
 
     await db.events.update_one(
@@ -1193,6 +1225,51 @@ async def topup_wallet(payment_data: PaymentCreate, current_user: User = Depends
 
     await db.payments.insert_one(payment_doc.copy())
     return {"message": "Fizetés kérelem elküldve, admin jóváhagyásra vár", "payment_id": payment_id, "unique_reference": user["unique_payment_reference"]}
+
+class ManualWalletAdjust(BaseModel):
+    amount: float
+    note: Optional[str] = ""
+
+@fastapi_app.post("/api/wallet/manual-adjust")
+async def manual_adjust_wallet(data: ManualWalletAdjust, current_user: User = Depends(get_current_user)):
+    if data.amount == 0:
+        raise HTTPException(status_code=400, detail="Az összeg nem lehet 0")
+
+    # Update balance
+    new_user = await db.users.find_one_and_update(
+        {"user_id": current_user.user_id},
+        {"$inc": {"wallet_balance": data.amount}},
+        return_document=True,
+        projection={"_id": 0, "wallet_balance": 1}
+    )
+
+    if new_user and new_user.get("wallet_balance", 0) < 0:
+        # Rollback if balance would go negative
+        await db.users.update_one(
+            {"user_id": current_user.user_id},
+            {"$inc": {"wallet_balance": -data.amount}}
+        )
+        raise HTTPException(status_code=400, detail="Nincs elegendő egyenleg")
+
+    # Record the transaction
+    payment_id = 'pay_' + ''.join(secrets.choice(string.ascii_lowercase + string.digits) for _ in range(12))
+    tx_type = "manual_add" if data.amount > 0 else "manual_subtract"
+    payment_doc = {
+        "payment_id": payment_id,
+        "user_id": current_user.user_id,
+        "username": current_user.username,
+        "amount": data.amount,
+        "payment_method": tx_type,
+        "unique_reference": data.note or tx_type,
+        "status": "approved",
+        "created_at": datetime.now(timezone.utc).isoformat()
+    }
+    await db.payments.insert_one(payment_doc.copy())
+
+    return {
+        "message": f"Egyenleg módosítva: {'+' if data.amount > 0 else ''}{data.amount} Ft",
+        "new_balance": new_user["wallet_balance"]
+    }
 
 @fastapi_app.get("/api/wallet/transactions")
 async def get_wallet_transactions(current_user: User = Depends(get_current_user)):
@@ -1257,8 +1334,54 @@ async def admin_delete_event(event_id: str, admin: User = Depends(get_admin_user
 
 @fastapi_app.put("/api/admin/events/{event_id}/approve")
 async def admin_approve_event(event_id: str, admin: User = Depends(get_admin_user)):
+    event = await db.events.find_one({"event_id": event_id}, {"_id": 0})
+    if not event:
+        raise HTTPException(status_code=404, detail="Esemény nem található")
+    
     await db.events.update_one({"event_id": event_id}, {"$set": {"status": "approved"}})
-    return {"message": "Esemény jóváhagyva"}
+    
+    # Email értesítés küldése minden felhasználónak
+    users = await db.users.find({"email_verified": True}, {"_id": 0, "email": 1}).to_list(10000)
+    
+    event_date = event.get("date", "")
+    if isinstance(event_date, str):
+        try:
+            event_date = datetime.fromisoformat(event_date).strftime("%Y. %m. %d. %H:%M")
+        except:
+            pass
+    
+    email_html = f"""
+    <html>
+    <body style="font-family: Arial, sans-serif; padding: 20px; background-color: #18181b; color: #ffffff;">
+        <div style="max-width: 600px; margin: 0 auto; background-color: #27272a; padding: 30px; border-radius: 10px;">
+            <h2 style="color: #f97316; margin-bottom: 20px;">🚗 Új esemény a TuningTalálkozón!</h2>
+            <h3 style="color: #ffffff; margin-bottom: 10px;">{event.get('title', '')}</h3>
+            <p style="color: #a1a1aa; margin-bottom: 10px;">📍 {event.get('city', '')}{', ' + event.get('address', '') if event.get('address') else ''}</p>
+            <p style="color: #a1a1aa; margin-bottom: 10px;">📅 {event_date}</p>
+            <p style="color: #a1a1aa; margin-bottom: 20px;">{event.get('description', '')[:200]}...</p>
+            <a href="{FRONTEND_URL}/events" style="display: inline-block; padding: 12px 24px; background: #f97316; color: white; text-decoration: none; border-radius: 5px; font-weight: bold;">Megnézem az eseményt</a>
+            <p style="color: #a1a1aa; margin-top: 20px;">Üdvözlettel,<br>TuningTalálkozó csapata</p>
+        </div>
+    </body>
+    </html>
+    """
+    
+    # Háttérben küldjük az emaileket
+    async def send_notifications():
+        for user in users:
+            try:
+                await asyncio.to_thread(resend.Emails.send, {
+                    "from": SENDER_EMAIL,
+                    "to": [user["email"]],
+                    "subject": f"Új esemény: {event.get('title', '')} - TuningTalálkozó",
+                    "html": email_html
+                })
+            except Exception as e:
+                logger.error(f"Email küldési hiba ({user['email']}): {e}")
+    
+    asyncio.create_task(send_notifications())
+    
+    return {"message": "Esemény jóváhagyva, értesítések kiküldve"}
 
 @fastapi_app.put("/api/admin/events/{event_id}/reject")
 async def admin_reject_event(event_id: str, admin: User = Depends(get_admin_user)):
@@ -1279,7 +1402,7 @@ async def admin_reject_highlight(event_id: str, admin: User = Depends(get_admin_
     if event:
         await db.users.update_one(
             {"user_id": event["user_id"]},
-            {"$inc": {"wallet_balance": 2000}}
+            {"$inc": {"wallet_balance": 1000}}
         )
 
     await db.events.update_one(
@@ -1330,6 +1453,133 @@ async def admin_adjust_wallet(user_id: str, amount: float, admin: User = Depends
     )
     return {"message": f"Egyenleg módosítva: {amount} Ft"}
 
+# ============ KÖR EMAIL ============
+class MassEmailRequest(BaseModel):
+    subject: str
+    content: str
+
+@fastapi_app.post("/api/admin/mass-email")
+async def send_mass_email(email_data: MassEmailRequest, admin: User = Depends(get_admin_user)):
+    users = await db.users.find({"email_verified": True}, {"_id": 0, "email": 1}).to_list(10000)
+    
+    if not users:
+        raise HTTPException(status_code=400, detail="Nincsenek megerősített email címek")
+    
+    email_html = f"""
+    <html>
+    <body style="font-family: Arial, sans-serif; padding: 20px; background-color: #18181b; color: #ffffff;">
+        <div style="max-width: 600px; margin: 0 auto; background-color: #27272a; padding: 30px; border-radius: 10px;">
+            <h2 style="color: #f97316; margin-bottom: 20px;">{email_data.subject}</h2>
+            <div style="color: #a1a1aa; margin-bottom: 20px;">{email_data.content}</div>
+            <p style="color: #a1a1aa; margin-top: 20px;">Üdvözlettel,<br>TuningTalálkozó csapata</p>
+        </div>
+    </body>
+    </html>
+    """
+    
+    sent_count = 0
+    failed_count = 0
+    
+    for user in users:
+        try:
+            await asyncio.to_thread(resend.Emails.send, {
+                "from": SENDER_EMAIL,
+                "to": [user["email"]],
+                "subject": email_data.subject,
+                "html": email_html
+            })
+            sent_count += 1
+        except Exception as e:
+            logger.error(f"Email küldési hiba ({user['email']}): {e}")
+            failed_count += 1
+    
+    return {"message": f"Email kiküldve: {sent_count} sikeres, {failed_count} sikertelen"}
+
+# ============ KUPON RENDSZER ============
+class CouponCreate(BaseModel):
+    code: str
+    amount: float
+    max_uses: int = 1
+    expires_at: Optional[datetime] = None
+
+class CouponUse(BaseModel):
+    code: str
+
+@fastapi_app.post("/api/admin/coupons")
+async def create_coupon(coupon_data: CouponCreate, admin: User = Depends(get_admin_user)):
+    existing = await db.coupons.find_one({"code": coupon_data.code.upper()}, {"_id": 0})
+    if existing:
+        raise HTTPException(status_code=400, detail="Ez a kuponkód már létezik")
+    
+    coupon_doc = {
+        "coupon_id": 'coupon_' + ''.join(secrets.choice(string.ascii_lowercase + string.digits) for _ in range(8)),
+        "code": coupon_data.code.upper(),
+        "amount": coupon_data.amount,
+        "max_uses": coupon_data.max_uses,
+        "used_count": 0,
+        "used_by": [],
+        "expires_at": coupon_data.expires_at.isoformat() if coupon_data.expires_at else None,
+        "created_at": datetime.now(timezone.utc).isoformat()
+    }
+    
+    await db.coupons.insert_one(coupon_doc.copy())
+    return {"message": f"Kupon létrehozva: {coupon_data.code.upper()}", "coupon": coupon_doc}
+
+@fastapi_app.get("/api/admin/coupons")
+async def get_coupons(admin: User = Depends(get_admin_user)):
+    coupons = await db.coupons.find({}, {"_id": 0}).sort("created_at", -1).to_list(100)
+    return coupons
+
+@fastapi_app.delete("/api/admin/coupons/{coupon_id}")
+async def delete_coupon(coupon_id: str, admin: User = Depends(get_admin_user)):
+    await db.coupons.delete_one({"coupon_id": coupon_id})
+    return {"message": "Kupon törölve"}
+
+@fastapi_app.post("/api/wallet/redeem-coupon")
+async def redeem_coupon(coupon_data: CouponUse, current_user: User = Depends(get_current_user)):
+    coupon = await db.coupons.find_one({"code": coupon_data.code.upper()}, {"_id": 0})
+    
+    if not coupon:
+        raise HTTPException(status_code=404, detail="Érvénytelen kuponkód")
+    
+    if coupon["used_count"] >= coupon["max_uses"]:
+        raise HTTPException(status_code=400, detail="A kupon elfogyott")
+    
+    if current_user.user_id in coupon.get("used_by", []):
+        raise HTTPException(status_code=400, detail="Már beváltottad ezt a kupont")
+    
+    if coupon.get("expires_at"):
+        expires = datetime.fromisoformat(coupon["expires_at"])
+        if datetime.now(timezone.utc) > expires:
+            raise HTTPException(status_code=400, detail="A kupon lejárt")
+    
+    await db.users.update_one(
+        {"user_id": current_user.user_id},
+        {"$inc": {"wallet_balance": coupon["amount"]}}
+    )
+    
+    await db.coupons.update_one(
+        {"code": coupon_data.code.upper()},
+        {"$inc": {"used_count": 1}, "$push": {"used_by": current_user.user_id}}
+    )
+    
+    return {"message": f"Kupon beváltva! +{coupon['amount']} Ft"}
+
+# ============ ISMERŐS TÖRLÉSE ============
+@fastapi_app.delete("/api/friends/{friend_id}")
+async def remove_friend(friend_id: str, current_user: User = Depends(get_current_user)):
+    result = await db.friend_requests.delete_one({
+        "$or": [
+            {"from_user_id": current_user.user_id, "to_user_id": friend_id, "status": "accepted"},
+            {"from_user_id": friend_id, "to_user_id": current_user.user_id, "status": "accepted"}
+        ]
+    })
+    
+    if result.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Ismerős nem található")
+    
+    return {"message": "Ismerős törölve"}
+
 @fastapi_app.get("/api/messages/{friend_id}")
 async def get_messages(friend_id: str, current_user: User = Depends(get_current_user)):
     messages = await db.messages.find(
@@ -1348,6 +1598,386 @@ async def get_messages(friend_id: str, current_user: User = Depends(get_current_
     )
 
     return messages
+
+# ============ MARKETPLACE (PIACTÉR) ============
+class ListingCreate(BaseModel):
+    title: str
+    description: str
+    price: float
+    category: str
+    condition: str  # new / used
+    location: str
+    images: List[str] = []
+
+class ListingUpdate(BaseModel):
+    title: Optional[str] = None
+    description: Optional[str] = None
+    price: Optional[float] = None
+    category: Optional[str] = None
+    condition: Optional[str] = None
+    location: Optional[str] = None
+    images: Optional[List[str]] = None
+
+@fastapi_app.post("/api/marketplace/listings")
+async def create_listing(data: ListingCreate, current_user: User = Depends(get_current_user)):
+    listing_id = 'listing_' + ''.join(secrets.choice(string.ascii_lowercase + string.digits) for _ in range(12))
+    doc = {
+        "listing_id": listing_id,
+        "user_id": current_user.user_id,
+        "username": current_user.username,
+        "profile_pic": current_user.profile_pic or "",
+        "title": data.title,
+        "description": data.description,
+        "price": data.price,
+        "category": data.category,
+        "condition": data.condition,
+        "location": data.location,
+        "images": data.images[:10],
+        "status": "approved",
+        "views_count": 0,
+        "favorites_count": 0,
+        "created_at": datetime.now(timezone.utc).isoformat()
+    }
+    await db.listings.insert_one(doc.copy())
+    return {"message": "Hirdetés létrehozva", "listing_id": listing_id}
+
+@fastapi_app.get("/api/marketplace/listings")
+async def get_listings(
+    category: Optional[str] = None,
+    condition: Optional[str] = None,
+    location: Optional[str] = None,
+    min_price: Optional[float] = None,
+    max_price: Optional[float] = None,
+    search: Optional[str] = None,
+    sort: Optional[str] = "newest",
+    current_user: User = Depends(get_current_user)
+):
+    query = {"status": "approved"}
+    if category:
+        query["category"] = category
+    if condition:
+        query["condition"] = condition
+    if location:
+        query["location"] = {"$regex": location, "$options": "i"}
+    if min_price is not None:
+        query["price"] = {"$gte": min_price}
+    if max_price is not None:
+        query.setdefault("price", {})["$lte"] = max_price
+    if search:
+        query["$or"] = [
+            {"title": {"$regex": search, "$options": "i"}},
+            {"description": {"$regex": search, "$options": "i"}}
+        ]
+
+    sort_field = [("created_at", -1)]
+    if sort == "cheapest":
+        sort_field = [("price", 1)]
+    elif sort == "expensive":
+        sort_field = [("price", -1)]
+    elif sort == "popular":
+        sort_field = [("views_count", -1)]
+
+    listings = await db.listings.find(query, {"_id": 0}).sort(sort_field).limit(100).to_list(100)
+    return listings
+
+@fastapi_app.get("/api/marketplace/listings/{listing_id}")
+async def get_listing(listing_id: str, current_user: User = Depends(get_current_user)):
+    listing = await db.listings.find_one({"listing_id": listing_id}, {"_id": 0})
+    if not listing:
+        raise HTTPException(status_code=404, detail="Hirdetés nem található")
+    await db.listings.update_one({"listing_id": listing_id}, {"$inc": {"views_count": 1}})
+    listing["views_count"] = listing.get("views_count", 0) + 1
+
+    fav = await db.listing_favorites.find_one({"listing_id": listing_id, "user_id": current_user.user_id}, {"_id": 0})
+    listing["is_favorited"] = bool(fav)
+    return listing
+
+@fastapi_app.put("/api/marketplace/listings/{listing_id}")
+async def update_listing(listing_id: str, data: ListingUpdate, current_user: User = Depends(get_current_user)):
+    listing = await db.listings.find_one({"listing_id": listing_id}, {"_id": 0})
+    if not listing:
+        raise HTTPException(status_code=404, detail="Hirdetés nem található")
+    if listing["user_id"] != current_user.user_id and current_user.role != 1:
+        raise HTTPException(status_code=403, detail="Nincs jogosultság")
+    update = {k: v for k, v in data.model_dump().items() if v is not None}
+    if update:
+        await db.listings.update_one({"listing_id": listing_id}, {"$set": update})
+    return {"message": "Hirdetés frissítve"}
+
+@fastapi_app.delete("/api/marketplace/listings/{listing_id}")
+async def delete_listing(listing_id: str, current_user: User = Depends(get_current_user)):
+    listing = await db.listings.find_one({"listing_id": listing_id}, {"_id": 0})
+    if not listing:
+        raise HTTPException(status_code=404, detail="Hirdetés nem található")
+    if listing["user_id"] != current_user.user_id and current_user.role != 1:
+        raise HTTPException(status_code=403, detail="Nincs jogosultság")
+    await db.listings.delete_one({"listing_id": listing_id})
+    await db.listing_favorites.delete_many({"listing_id": listing_id})
+    return {"message": "Hirdetés törölve"}
+
+@fastapi_app.post("/api/marketplace/listings/{listing_id}/favorite")
+async def toggle_favorite(listing_id: str, current_user: User = Depends(get_current_user)):
+    existing = await db.listing_favorites.find_one({"listing_id": listing_id, "user_id": current_user.user_id}, {"_id": 0})
+    if existing:
+        await db.listing_favorites.delete_one({"listing_id": listing_id, "user_id": current_user.user_id})
+        await db.listings.update_one({"listing_id": listing_id}, {"$inc": {"favorites_count": -1}})
+        return {"message": "Eltávolítva a kedvencekből", "favorited": False}
+    else:
+        await db.listing_favorites.insert_one({"listing_id": listing_id, "user_id": current_user.user_id, "created_at": datetime.now(timezone.utc).isoformat()})
+        await db.listings.update_one({"listing_id": listing_id}, {"$inc": {"favorites_count": 1}})
+        return {"message": "Hozzáadva a kedvencekhez", "favorited": True}
+
+@fastapi_app.get("/api/marketplace/favorites")
+async def get_favorites(current_user: User = Depends(get_current_user)):
+    favs = await db.listing_favorites.find({"user_id": current_user.user_id}, {"_id": 0}).to_list(100)
+    listing_ids = [f["listing_id"] for f in favs]
+    listings = await db.listings.find({"listing_id": {"$in": listing_ids}, "status": "approved"}, {"_id": 0}).to_list(100)
+    return listings
+
+@fastapi_app.get("/api/marketplace/user/{user_id}")
+async def get_user_listings(user_id: str, current_user: User = Depends(get_current_user)):
+    listings = await db.listings.find({"user_id": user_id, "status": "approved"}, {"_id": 0}).sort("created_at", -1).to_list(100)
+    return listings
+
+class ListingReport(BaseModel):
+    reason: str
+
+@fastapi_app.post("/api/marketplace/listings/{listing_id}/report")
+async def report_listing(listing_id: str, data: ListingReport, current_user: User = Depends(get_current_user)):
+    report_id = 'report_' + ''.join(secrets.choice(string.ascii_lowercase + string.digits) for _ in range(8))
+    await db.listing_reports.insert_one({
+        "report_id": report_id, "listing_id": listing_id, "user_id": current_user.user_id,
+        "reason": data.reason, "created_at": datetime.now(timezone.utc).isoformat()
+    })
+    return {"message": "Hirdetés jelentve"}
+
+# Admin marketplace
+@fastapi_app.get("/api/admin/marketplace/listings")
+async def admin_get_listings(admin: User = Depends(get_admin_user)):
+    return await db.listings.find({}, {"_id": 0}).sort("created_at", -1).to_list(500)
+
+@fastapi_app.delete("/api/admin/marketplace/listings/{listing_id}")
+async def admin_delete_listing(listing_id: str, admin: User = Depends(get_admin_user)):
+    await db.listings.delete_one({"listing_id": listing_id})
+    return {"message": "Hirdetés törölve"}
+
+@fastapi_app.get("/api/admin/marketplace/reports")
+async def admin_get_reports(admin: User = Depends(get_admin_user)):
+    return await db.listing_reports.find({}, {"_id": 0}).sort("created_at", -1).to_list(100)
+
+# ============ AUTÓS KLUB RENDSZER ============
+class ClubCreate(BaseModel):
+    name: str
+    description: str
+    cover_image: Optional[str] = ""
+    logo_image: Optional[str] = ""
+    is_public: bool = True
+
+class ClubUpdate(BaseModel):
+    name: Optional[str] = None
+    description: Optional[str] = None
+    cover_image: Optional[str] = None
+    logo_image: Optional[str] = None
+    is_public: Optional[bool] = None
+
+class ClubPostCreate(BaseModel):
+    content: str
+    image_base64: Optional[str] = ""
+    video_base64: Optional[str] = ""
+
+@fastapi_app.post("/api/clubs")
+async def create_club(data: ClubCreate, current_user: User = Depends(get_current_user)):
+    club_id = 'club_' + ''.join(secrets.choice(string.ascii_lowercase + string.digits) for _ in range(12))
+    doc = {
+        "club_id": club_id,
+        "owner_id": current_user.user_id,
+        "owner_username": current_user.username,
+        "name": data.name,
+        "description": data.description,
+        "cover_image": data.cover_image or "",
+        "logo_image": data.logo_image or "",
+        "is_public": data.is_public,
+        "status": "pending",
+        "members_count": 1,
+        "created_at": datetime.now(timezone.utc).isoformat()
+    }
+    await db.clubs.insert_one(doc.copy())
+    await db.club_members.insert_one({
+        "club_id": club_id, "user_id": current_user.user_id, "username": current_user.username,
+        "profile_pic": current_user.profile_pic or "", "role": "owner", "status": "approved",
+        "joined_at": datetime.now(timezone.utc).isoformat()
+    })
+    return {"message": "Klub létrehozva, admin jóváhagyásra vár", "club_id": club_id}
+
+@fastapi_app.get("/api/clubs")
+async def get_clubs(current_user: User = Depends(get_current_user)):
+    clubs = await db.clubs.find({"status": "approved"}, {"_id": 0}).sort("created_at", -1).to_list(100)
+    for club in clubs:
+        member = await db.club_members.find_one({"club_id": club["club_id"], "user_id": current_user.user_id}, {"_id": 0})
+        club["membership_status"] = member["status"] if member else "none"
+        club["membership_role"] = member["role"] if member else None
+    return clubs
+
+@fastapi_app.get("/api/clubs/{club_id}")
+async def get_club(club_id: str, current_user: User = Depends(get_current_user)):
+    club = await db.clubs.find_one({"club_id": club_id}, {"_id": 0})
+    if not club:
+        raise HTTPException(status_code=404, detail="Klub nem található")
+    if club["status"] != "approved" and current_user.role != 1 and club["owner_id"] != current_user.user_id:
+        raise HTTPException(status_code=403, detail="Klub nem elérhető")
+    member = await db.club_members.find_one({"club_id": club_id, "user_id": current_user.user_id}, {"_id": 0})
+    club["membership_status"] = member["status"] if member else "none"
+    club["membership_role"] = member["role"] if member else None
+    return club
+
+@fastapi_app.put("/api/clubs/{club_id}")
+async def update_club(club_id: str, data: ClubUpdate, current_user: User = Depends(get_current_user)):
+    member = await db.club_members.find_one({"club_id": club_id, "user_id": current_user.user_id, "role": {"$in": ["owner", "admin"]}}, {"_id": 0})
+    if not member and current_user.role != 1:
+        raise HTTPException(status_code=403, detail="Nincs jogosultság")
+    update = {k: v for k, v in data.model_dump().items() if v is not None}
+    if update:
+        await db.clubs.update_one({"club_id": club_id}, {"$set": update})
+    return {"message": "Klub frissítve"}
+
+@fastapi_app.post("/api/clubs/{club_id}/join")
+async def join_club(club_id: str, current_user: User = Depends(get_current_user)):
+    club = await db.clubs.find_one({"club_id": club_id, "status": "approved"}, {"_id": 0})
+    if not club:
+        raise HTTPException(status_code=404, detail="Klub nem található")
+    existing = await db.club_members.find_one({"club_id": club_id, "user_id": current_user.user_id}, {"_id": 0})
+    if existing:
+        raise HTTPException(status_code=400, detail="Már tag vagy vagy jelentkeztél")
+    status = "approved" if club["is_public"] else "pending"
+    await db.club_members.insert_one({
+        "club_id": club_id, "user_id": current_user.user_id, "username": current_user.username,
+        "profile_pic": current_user.profile_pic or "", "role": "member", "status": status,
+        "joined_at": datetime.now(timezone.utc).isoformat()
+    })
+    if status == "approved":
+        await db.clubs.update_one({"club_id": club_id}, {"$inc": {"members_count": 1}})
+    msg = "Csatlakoztál a klubhoz!" if status == "approved" else "Jelentkezés elküldve, a klub admin jóváhagyására vár"
+    return {"message": msg, "status": status}
+
+@fastapi_app.post("/api/clubs/{club_id}/leave")
+async def leave_club(club_id: str, current_user: User = Depends(get_current_user)):
+    member = await db.club_members.find_one({"club_id": club_id, "user_id": current_user.user_id}, {"_id": 0})
+    if not member:
+        raise HTTPException(status_code=404, detail="Nem vagy tag")
+    if member["role"] == "owner":
+        raise HTTPException(status_code=400, detail="A tulajdonos nem hagyhatja el a klubot")
+    await db.club_members.delete_one({"club_id": club_id, "user_id": current_user.user_id})
+    if member["status"] == "approved":
+        await db.clubs.update_one({"club_id": club_id}, {"$inc": {"members_count": -1}})
+    return {"message": "Kiléptél a klubból"}
+
+@fastapi_app.get("/api/clubs/{club_id}/members")
+async def get_club_members(club_id: str, current_user: User = Depends(get_current_user)):
+    members = await db.club_members.find({"club_id": club_id, "status": "approved"}, {"_id": 0}).to_list(1000)
+    return members
+
+@fastapi_app.get("/api/clubs/{club_id}/pending-members")
+async def get_pending_members(club_id: str, current_user: User = Depends(get_current_user)):
+    member = await db.club_members.find_one({"club_id": club_id, "user_id": current_user.user_id, "role": {"$in": ["owner", "admin"]}}, {"_id": 0})
+    if not member and current_user.role != 1:
+        raise HTTPException(status_code=403, detail="Nincs jogosultság")
+    pending = await db.club_members.find({"club_id": club_id, "status": "pending"}, {"_id": 0}).to_list(100)
+    return pending
+
+@fastapi_app.put("/api/clubs/{club_id}/members/{user_id}/approve")
+async def approve_member(club_id: str, user_id: str, current_user: User = Depends(get_current_user)):
+    member = await db.club_members.find_one({"club_id": club_id, "user_id": current_user.user_id, "role": {"$in": ["owner", "admin"]}}, {"_id": 0})
+    if not member and current_user.role != 1:
+        raise HTTPException(status_code=403, detail="Nincs jogosultság")
+    await db.club_members.update_one({"club_id": club_id, "user_id": user_id}, {"$set": {"status": "approved"}})
+    await db.clubs.update_one({"club_id": club_id}, {"$inc": {"members_count": 1}})
+    return {"message": "Tag jóváhagyva"}
+
+@fastapi_app.put("/api/clubs/{club_id}/members/{user_id}/reject")
+async def reject_member(club_id: str, user_id: str, current_user: User = Depends(get_current_user)):
+    member = await db.club_members.find_one({"club_id": club_id, "user_id": current_user.user_id, "role": {"$in": ["owner", "admin"]}}, {"_id": 0})
+    if not member and current_user.role != 1:
+        raise HTTPException(status_code=403, detail="Nincs jogosultság")
+    await db.club_members.delete_one({"club_id": club_id, "user_id": user_id, "status": "pending"})
+    return {"message": "Jelentkezés elutasítva"}
+
+@fastapi_app.put("/api/clubs/{club_id}/members/{user_id}/role")
+async def update_member_role(club_id: str, user_id: str, role: str, current_user: User = Depends(get_current_user)):
+    if role not in ["admin", "member"]:
+        raise HTTPException(status_code=400, detail="Érvénytelen role")
+    owner = await db.club_members.find_one({"club_id": club_id, "user_id": current_user.user_id, "role": "owner"}, {"_id": 0})
+    if not owner and current_user.role != 1:
+        raise HTTPException(status_code=403, detail="Csak a tulajdonos módosíthat role-t")
+    await db.club_members.update_one({"club_id": club_id, "user_id": user_id}, {"$set": {"role": role}})
+    return {"message": "Tag role frissítve"}
+
+@fastapi_app.post("/api/clubs/{club_id}/posts")
+async def create_club_post(club_id: str, data: ClubPostCreate, current_user: User = Depends(get_current_user)):
+    member = await db.club_members.find_one({"club_id": club_id, "user_id": current_user.user_id, "status": "approved"}, {"_id": 0})
+    if not member:
+        raise HTTPException(status_code=403, detail="Nem vagy tag")
+    post_id = 'cpost_' + ''.join(secrets.choice(string.ascii_lowercase + string.digits) for _ in range(12))
+    doc = {
+        "post_id": post_id, "club_id": club_id, "user_id": current_user.user_id,
+        "username": current_user.username, "profile_pic": current_user.profile_pic or "",
+        "content": data.content, "image_base64": data.image_base64 or "",
+        "video_base64": data.video_base64 or "",
+        "created_at": datetime.now(timezone.utc).isoformat()
+    }
+    await db.club_posts.insert_one(doc.copy())
+    return {"message": "Poszt létrehozva", "post_id": post_id}
+
+@fastapi_app.get("/api/clubs/{club_id}/posts")
+async def get_club_posts(club_id: str, current_user: User = Depends(get_current_user)):
+    member = await db.club_members.find_one({"club_id": club_id, "user_id": current_user.user_id, "status": "approved"}, {"_id": 0})
+    if not member and current_user.role != 1:
+        raise HTTPException(status_code=403, detail="Nem vagy tag")
+    posts = await db.club_posts.find({"club_id": club_id}, {"_id": 0}).sort("created_at", -1).to_list(100)
+    return posts
+
+@fastapi_app.delete("/api/clubs/{club_id}/posts/{post_id}")
+async def delete_club_post(club_id: str, post_id: str, current_user: User = Depends(get_current_user)):
+    post = await db.club_posts.find_one({"post_id": post_id, "club_id": club_id}, {"_id": 0})
+    if not post:
+        raise HTTPException(status_code=404, detail="Poszt nem található")
+    member = await db.club_members.find_one({"club_id": club_id, "user_id": current_user.user_id}, {"_id": 0})
+    if post["user_id"] != current_user.user_id and (not member or member["role"] not in ["owner", "admin"]) and current_user.role != 1:
+        raise HTTPException(status_code=403, detail="Nincs jogosultság")
+    await db.club_posts.delete_one({"post_id": post_id})
+    return {"message": "Poszt törölve"}
+
+@fastapi_app.get("/api/clubs/user/{user_id}")
+async def get_user_clubs(user_id: str, current_user: User = Depends(get_current_user)):
+    memberships = await db.club_members.find({"user_id": user_id, "status": "approved"}, {"_id": 0}).to_list(100)
+    club_ids = [m["club_id"] for m in memberships]
+    clubs = await db.clubs.find({"club_id": {"$in": club_ids}, "status": "approved"}, {"_id": 0}).to_list(100)
+    return clubs
+
+# Admin club endpoints
+@fastapi_app.get("/api/admin/clubs")
+async def admin_get_clubs(admin: User = Depends(get_admin_user)):
+    return await db.clubs.find({}, {"_id": 0}).sort("created_at", -1).to_list(500)
+
+@fastapi_app.put("/api/admin/clubs/{club_id}/approve")
+async def admin_approve_club(club_id: str, admin: User = Depends(get_admin_user)):
+    await db.clubs.update_one({"club_id": club_id}, {"$set": {"status": "approved"}})
+    return {"message": "Klub jóváhagyva"}
+
+@fastapi_app.put("/api/admin/clubs/{club_id}/reject")
+async def admin_reject_club(club_id: str, admin: User = Depends(get_admin_user)):
+    await db.clubs.update_one({"club_id": club_id}, {"$set": {"status": "rejected"}})
+    return {"message": "Klub elutasítva"}
+
+@fastapi_app.delete("/api/admin/clubs/{club_id}")
+async def admin_delete_club(club_id: str, admin: User = Depends(get_admin_user)):
+    await db.clubs.delete_one({"club_id": club_id})
+    await db.club_members.delete_many({"club_id": club_id})
+    await db.club_posts.delete_many({"club_id": club_id})
+    return {"message": "Klub törölve"}
+
+@fastapi_app.get("/api/admin/clubs/{club_id}/posts")
+async def admin_get_club_posts(club_id: str, admin: User = Depends(get_admin_user)):
+    return await db.club_posts.find({"club_id": club_id}, {"_id": 0}).sort("created_at", -1).to_list(100)
 
 fastapi_app.add_middleware(
     CORSMiddleware,

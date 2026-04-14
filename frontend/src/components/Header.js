@@ -14,7 +14,9 @@ import {
   Shield,
   Menu,
   X,
-  MessageCircle
+  MessageCircle,
+  ShoppingBag,
+  Car
 } from 'lucide-react';
 
 export const Header = () => {
@@ -35,13 +37,13 @@ export const Header = () => {
             <Link to="/feed" className="flex items-center gap-2">
               <img
                 src="https://customer-assets.emergentagent.com/job_motorist-net/artifacts/2gvxxjuk_download.jpg"
-                alt="TuningTalálkozó"
+                alt="TuningTalálkozók"
                 className="w-8 h-8 md:w-10 md:h-10 rounded-full object-cover"
               />
 
               <span className="font-chakra text-lg md:text-xl font-bold uppercase tracking-tight hidden sm:inline">
                 <span className="text-white">TUNING</span>
-                <span className="text-primary">TALÁLKOZÓ</span>
+                <span className="text-primary">TALÁLKOZÓK</span>
               </span>
             </Link>
 
@@ -82,6 +84,32 @@ export const Header = () => {
                 <MessageCircle className="w-5 h-5" />
                 <span className="text-sm font-semibold uppercase tracking-wider">
                   Chat
+                </span>
+              </Link>
+
+              <Link
+                to="/marketplace"
+                className={`flex items-center gap-2 transition-colors ${
+                  isActive('/marketplace') ? 'text-white' : 'text-zinc-400 hover:text-white'
+                }`}
+                data-testid="nav-marketplace"
+              >
+                <ShoppingBag className="w-5 h-5" />
+                <span className="text-sm font-semibold uppercase tracking-wider">
+                  Piactér
+                </span>
+              </Link>
+
+              <Link
+                to="/clubs"
+                className={`flex items-center gap-2 transition-colors ${
+                  isActive('/clubs') ? 'text-white' : 'text-zinc-400 hover:text-white'
+                }`}
+                data-testid="nav-clubs"
+              >
+                <Car className="w-5 h-5" />
+                <span className="text-sm font-semibold uppercase tracking-wider">
+                  Klubok
                 </span>
               </Link>
 
@@ -207,6 +235,24 @@ export const Header = () => {
               </Link>
 
               <Link
+                to="/marketplace"
+                className="flex items-center gap-3 p-3 text-zinc-300 hover:bg-zinc-800/50 rounded-lg transition-colors"
+                onClick={() => setShowMobileMenu(false)}
+              >
+                <ShoppingBag className="w-5 h-5" />
+                <span className="font-semibold">Piactér</span>
+              </Link>
+
+              <Link
+                to="/clubs"
+                className="flex items-center gap-3 p-3 text-zinc-300 hover:bg-zinc-800/50 rounded-lg transition-colors"
+                onClick={() => setShowMobileMenu(false)}
+              >
+                <Car className="w-5 h-5" />
+                <span className="font-semibold">Klubok</span>
+              </Link>
+
+              <Link
                 to="/wallet"
                 className="flex items-center gap-3 p-3 text-zinc-300 hover:bg-zinc-800/50 rounded-lg transition-colors"
                 onClick={() => setShowMobileMenu(false)}
@@ -254,7 +300,7 @@ export const Header = () => {
 
       {/* MOBILE BOTTOM NAV */}
       <div className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-black/95 border-t border-white/10 backdrop-blur-md">
-        <div className="grid grid-cols-4 h-16">
+        <div className="grid grid-cols-5 h-16">
           <Link
             to="/feed"
             className={`flex flex-col items-center justify-center text-xs transition-colors ${
@@ -263,6 +309,26 @@ export const Header = () => {
           >
             <Home className="w-5 h-5 mb-1" />
             Feed
+          </Link>
+
+          <Link
+            to="/marketplace"
+            className={`flex flex-col items-center justify-center text-xs transition-colors ${
+              isActive('/marketplace') ? 'text-primary' : 'text-zinc-400'
+            }`}
+          >
+            <ShoppingBag className="w-5 h-5 mb-1" />
+            Piactér
+          </Link>
+
+          <Link
+            to="/clubs"
+            className={`flex flex-col items-center justify-center text-xs transition-colors ${
+              isActive('/clubs') ? 'text-primary' : 'text-zinc-400'
+            }`}
+          >
+            <Car className="w-5 h-5 mb-1" />
+            Klubok
           </Link>
 
           <Link
@@ -283,16 +349,6 @@ export const Header = () => {
           >
             <MessageCircle className="w-5 h-5 mb-1" />
             Chat
-          </Link>
-
-          <Link
-            to="/wallet"
-            className={`flex flex-col items-center justify-center text-xs transition-colors ${
-              isActive('/wallet') ? 'text-primary' : 'text-zinc-400'
-            }`}
-          >
-            <WalletIcon className="w-5 h-5 mb-1" />
-            Tárca
           </Link>
         </div>
       </div>
